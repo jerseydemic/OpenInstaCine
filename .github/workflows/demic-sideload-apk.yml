@@ -1,0 +1,101 @@
+name: Demic Sideload APK
+
+on:
+  push:
+    branches: [demic-custom]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: demic-sideload-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    name: Build signed arm64 APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      SWIFT_ANDROID_SDK_ID: swift-6.3.3-RELEASE_android
+      VERSION_CODE: "10"
+      VERSION_NAME: "0.2.0"
+      RELEASE_TAG: "demic-v0.2.0-10"
+      APK_NAME: "OpenInstaCine-0.2.0-10-demic.apk"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check out pinned OpenCine next to the repository
+        run: scripts/checkout-opencine.sh
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Set up Android NDK 27
+        uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1.6.0
+        with:
+          ndk-version: r27c
+          link-to-sdk: true
+
+      - name: Install Swift Android SDK
+        run: ./scripts/ci-install-swift-android.sh
+
+      - name: Decode signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/demic-release.keystore"
+          chmod 600 "$RUNNER_TEMP/demic-release.keystore"
+          keytool -list \
+            -keystore "$RUNNER_TEMP/demic-release.keystore" \
+            -storepass "$ANDROID_KEYSTORE_PASSWORD" \
+            -alias "$ANDROID_KEY_ALIAS" >/dev/null
+          echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/demic-release.keystore" >> "$GITHUB_ENV"
+
+      - name: Build signed release APK
+        working-directory: Apps/Android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          OPC_DISTRIBUTION_CHANNEL: sideload
+        run: |
+          set -euo pipefail
+          ./gradlew :app:assembleRelease -PversionCode="${VERSION_CODE}"
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/${APK_NAME}"
+          (cd "$RUNNER_TEMP" && sha256sum "${APK_NAME}" > SHA256SUMS.txt)
+          cat "$RUNNER_TEMP/SHA256SUMS.txt"
+
+      - name: Attach APK artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openinstacine-demic-apk-${{ env.VERSION_NAME }}-${{ env.VERSION_CODE }}
+          path: |
+            ${{ runner.temp }}/OpenInstaCine-0.2.0-10-demic.apk
+            ${{ runner.temp }}/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release delete "${RELEASE_TAG}" -R "${GITHUB_REPOSITORY}" --yes 2>/dev/null || true
+          gh release create "${RELEASE_TAG}" \
+            -R "${GITHUB_REPOSITORY}" \
+            "$RUNNER_TEMP/${APK_NAME}" \
+            "$RUNNER_TEMP/SHA256SUMS.txt" \
+            --title "OpenInstaCine 0.2.0 (Dec 29 Demic build)" \
+            --notes "Signed Android arm64 release APK built from upstream Dec 29 main (d72d8dc)."
