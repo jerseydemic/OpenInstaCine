@@ -26,11 +26,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -76,41 +78,50 @@ private val GfxGold = Color(0xFFF5C542)
 private val GfxRed = Color(0xFFFF3B5C)
 
 /**
- * Sits on top of the live monitor: shows a WYSIWYG preview of the outgoing broadcast graphics
- * (passthrough, non-blocking) plus a compact 1-tap `GFX` pill button to edit/toggle overlays live.
+ * WYSIWYG overlay preview rendered inside the camera frame (`picture` slot) so it always sits
+ * strictly behind Zoom, Gimbal stick, Gimbal popup, and all monitor HUD chrome.
  */
 @Composable
-fun BroadcastGraphicsMonitorHost(
-    controller: BroadcastGraphicsController,
-    liveStream: LiveStreamCoordinator?,
-    hidden: Boolean = false,
-) {
+fun BroadcastGraphicsPictureOverlay(controller: BroadcastGraphicsController) {
     val gfx by controller.state.collectAsState()
-    val preview by controller.previewBitmap.collectAsState()
-    val streamState = liveStream?.state?.collectAsState()?.value
-    val vertical = streamState?.selected?.vertical ?: true
-    LaunchedEffect(vertical) { controller.setVertical(vertical) }
-
-    var sheetOpen by remember { mutableStateOf(false) }
-
-    // WYSIWYG overlay preview matching the outgoing RTMPS frame
-    if (gfx.enabled && preview != null) {
+    val frame by controller.previewFrame.collectAsState()
+    if (gfx.enabled && frame != null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Image(
-                bitmap = preview!!,
+                bitmap = frame!!.bitmap,
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize(),
             )
         }
     }
+}
+
+/**
+ * Compact top-left controls row: 1-tap `GFX` sheet pill + `Simple` / `Pro` monitor view toggle.
+ */
+@Composable
+fun BroadcastGraphicsControlsHost(
+    controller: BroadcastGraphicsController,
+    isSimpleMode: Boolean,
+    onToggleSimpleMode: () -> Unit,
+    liveStream: LiveStreamCoordinator?,
+    hidden: Boolean = false,
+) {
+    val gfx by controller.state.collectAsState()
+    val streamState = liveStream?.state?.collectAsState()?.value
+    val vertical = streamState?.selected?.vertical ?: true
+    LaunchedEffect(vertical) { controller.setVertical(vertical) }
+
+    var sheetOpen by remember { mutableStateOf(false) }
 
     if (!hidden) {
-        Box(
+        Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = 14.dp, top = 74.dp),
-            contentAlignment = Alignment.TopStart,
+                .padding(start = 14.dp, top = if (isSimpleMode) 46.dp else 74.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Top,
         ) {
             val active = gfx.enabled
             Surface(
@@ -149,6 +160,35 @@ fun BroadcastGraphicsMonitorHost(
                     )
                 }
             }
+
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = if (isSimpleMode) Color(0xBF0B0C10) else Color(0xCC1E222E),
+                border = BorderStroke(1.dp, if (isSimpleMode) Color(0x44FFFFFF) else Color(0x883B82F6)),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable(onClick = onToggleSimpleMode),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                ) {
+                    Icon(
+                        if (isSimpleMode) Icons.Rounded.AutoAwesome else Icons.Rounded.Tune,
+                        contentDescription = null,
+                        tint = if (isSimpleMode) Color.White else Color(0xFF93C5FD),
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = if (isSimpleMode) "SIMPLE" else "PRO",
+                        color = if (isSimpleMode) Color.White else Color(0xFF93C5FD),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp,
+                    )
+                }
+            }
         }
     }
 
@@ -167,7 +207,8 @@ fun BroadcastGraphicsSheet(
     onDismiss: () -> Unit,
 ) {
     val state by controller.state.collectAsState()
-    val preview by controller.previewBitmap.collectAsState()
+    val previewFrame by controller.previewFrame.collectAsState()
+    val preview = previewFrame?.bitmap
     val vertical by controller.isVertical.collectAsState()
     var savePresetName by remember { mutableStateOf("") }
     var showSaveDialog by remember { mutableStateOf(false) }
@@ -430,6 +471,41 @@ fun BroadcastGraphicsSheet(
                 onCheckedChange = { enabled -> controller.update { it.copy(countdownEnabled = enabled) } },
             ) {
                 GfxTextField(state.countdownLabel, { v -> controller.update { it.copy(countdownLabel = v) } }, "Label (e.g. DRAW IN)")
+                SectionLabel("TIMER SIZE")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GfxTimerSize.entries.forEach { sz ->
+                        FilterChip(
+                            selected = state.timerSize == sz,
+                            onClick = { controller.update { it.copy(timerSize = sz) } },
+                            label = { Text(sz.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = GfxCardBg,
+                                labelColor = Color.White,
+                                selectedContainerColor = GfxGold,
+                                selectedLabelColor = Color.Black,
+                            ),
+                        )
+                    }
+                }
+                SectionLabel("TIMER POSITION")
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    GfxTimerPosition.entries.forEach { pos ->
+                        FilterChip(
+                            selected = state.timerPosition == pos,
+                            onClick = { controller.update { it.copy(timerPosition = pos) } },
+                            label = { Text(pos.label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = GfxCardBg,
+                                labelColor = Color.White,
+                                selectedContainerColor = Color.White,
+                                selectedLabelColor = Color.Black,
+                            ),
+                        )
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(60 to "1m", 180 to "3m", 300 to "5m", 600 to "10m").forEach { (sec, label) ->
                         FilterChip(

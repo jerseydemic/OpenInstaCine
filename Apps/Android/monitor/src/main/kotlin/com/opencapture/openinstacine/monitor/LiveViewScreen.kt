@@ -8,7 +8,9 @@ import com.opencapture.opencine.appkitnative.MonitorFaceReadbackEpoch
 import com.opencapture.opencine.core.ConnectionState
 import com.opencapture.openinstacine.monitor.session.PocketCameraSession
 import com.opencapture.opencine.appkitnative.LiveStreamOverlay
-import com.opencapture.openinstacine.monitor.livestream.BroadcastGraphicsMonitorHost
+import com.opencapture.opencine.appkit.MonitorDisplayMode
+import com.opencapture.openinstacine.monitor.livestream.BroadcastGraphicsControlsHost
+import com.opencapture.openinstacine.monitor.livestream.BroadcastGraphicsPictureOverlay
 
 
 import com.opencapture.opencine.cameracontrols.*
@@ -121,6 +123,12 @@ fun LiveViewScreen(model: AppModel) {
             { session.canLockAutoExposure }, { session.unlockAutoExposure() },
             { model.focusBoxLocked = !model.focusBoxLocked; model.focusBoxLocked },
             model::resetFocusPoint, { session.cancelSubjectTracking() }, session::presentControlNote)
+        LaunchedEffect(chrome.session) {
+            if (model.broadcastGraphics.consumeFirstSimpleHudInit()) {
+                chrome.session.select(MonitorDisplayMode.CLEAN)
+            }
+        }
+        val isSimpleMode = chrome.session.mode == MonitorDisplayMode.CLEAN
         MonitorOperatorLiveSurface(chrome,
             geometry, liveState,
             cameraStatusLiveSource(chrome, geometry, liveState, link.label, link.bars, hasPicture, verticalPicture,
@@ -135,11 +143,24 @@ fun LiveViewScreen(model: AppModel) {
                 model.gimbalGamepad.noteBlocked(model)
                 model.endGimbalStick()
                 if (reason == MonitorInputBlock.LOCK) session.cancelProgrammedMove()
-            }, modifier = modifier, picture = picture)
+            }, modifier = modifier, picture = {
+                picture()
+                BroadcastGraphicsPictureOverlay(model.broadcastGraphics)
+            })
         // Go live, its status, notices and warnings under the timecode block (top right); they
         // step aside while the zoom ruler is open.
         model.liveStream?.let { LiveStreamOverlay(it, hidden = chrome.session.zoomDialOpen) }
-        // Broadcast graphics & giveaway overlays composited into the outgoing stream + WYSIWYG preview.
-        BroadcastGraphicsMonitorHost(model.broadcastGraphics, model.liveStream, hidden = chrome.session.zoomDialOpen)
+        // Compact GFX + Simple/Pro pills (controls only; WYSIWYG overlay renders behind HUD chrome).
+        BroadcastGraphicsControlsHost(
+            controller = model.broadcastGraphics,
+            isSimpleMode = isSimpleMode,
+            onToggleSimpleMode = {
+                chrome.session.select(
+                    if (isSimpleMode) MonitorDisplayMode.LIVE else MonitorDisplayMode.CLEAN,
+                )
+            },
+            liveStream = model.liveStream,
+            hidden = chrome.session.zoomDialOpen,
+        )
     }
 }

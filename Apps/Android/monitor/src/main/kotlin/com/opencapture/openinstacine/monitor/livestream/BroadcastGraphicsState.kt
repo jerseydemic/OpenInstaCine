@@ -3,6 +3,7 @@ package com.opencapture.openinstacine.monitor.livestream
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.Matrix
 import android.net.Uri
 import android.util.Log
@@ -86,6 +87,31 @@ enum class GfxBannerSlot(val label: String, val topFractionVertical: Float, val 
     }
 }
 
+enum class GfxTimerPosition(val label: String) {
+    INLINE("In Banner"),
+    TOP_CENTER("Top Center"),
+    TOP_LEFT("Top Left"),
+    TOP_RIGHT("Top Right"),
+    CENTER_HERO("Center Stage"),
+    ABOVE_CHAT("Above Chat"),
+    ;
+
+    companion object {
+        fun fromName(raw: String?): GfxTimerPosition = entries.firstOrNull { it.name == raw } ?: TOP_CENTER
+    }
+}
+
+enum class GfxTimerSize(val label: String) {
+    COMPACT("Compact"),
+    LARGE("Large"),
+    HERO("Hero"),
+    ;
+
+    companion object {
+        fun fromName(raw: String?): GfxTimerSize = entries.firstOrNull { it.name == raw } ?: LARGE
+    }
+}
+
 enum class GfxCorner(val label: String) {
     TOP_LEFT("TL"),
     TOP_RIGHT("TR"),
@@ -97,6 +123,12 @@ enum class GfxCorner(val label: String) {
         fun fromName(raw: String?): GfxCorner = entries.firstOrNull { it.name == raw } ?: TOP_RIGHT
     }
 }
+
+/** Monotonic frame wrapper so Compose always redraws reused double-buffered bitmaps. */
+data class GfxPreviewFrame(
+    val bitmap: ImageBitmap,
+    val seq: Long,
+)
 
 data class BroadcastGfxPreset(
     val id: String,
@@ -112,6 +144,8 @@ data class BroadcastGfxPreset(
     val countdownEnabled: Boolean = false,
     val countdownLabel: String = "ENDS IN",
     val countdownDurationSec: Int = 300,
+    val timerPosition: GfxTimerPosition = GfxTimerPosition.TOP_CENTER,
+    val timerSize: GfxTimerSize = GfxTimerSize.LARGE,
     val tickerEnabled: Boolean = true,
     val tickerTag: String = "@kingdemic",
     val tickerText: String = "Tap Follow + Drop Your City",
@@ -132,6 +166,8 @@ data class BroadcastGraphicsState(
     val countdownDurationSec: Int = 300,
     val countdownEndsAtMs: Long? = null,
     val countdownRemainingSec: Int = 300,
+    val timerPosition: GfxTimerPosition = GfxTimerPosition.TOP_CENTER,
+    val timerSize: GfxTimerSize = GfxTimerSize.LARGE,
     val tickerEnabled: Boolean = true,
     val tickerTag: String = "@kingdemic",
     val tickerText: String = "Comment 'WIN' + Share Live",
@@ -141,10 +177,13 @@ data class BroadcastGraphicsState(
     val imageScale: Float = 0.22f,
     val presets: List<BroadcastGfxPreset> = defaultPresets(),
 ) {
-    val activeCountdownSec: Int
+    val activeCountdownMs: Long
         get() = countdownEndsAtMs?.let { end ->
-            ((end - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L).toInt()
-        } ?: countdownRemainingSec.coerceAtLeast(0)
+            (end - System.currentTimeMillis()).coerceAtLeast(0L)
+        } ?: (countdownRemainingSec.coerceAtLeast(0) * 1000L)
+
+    val activeCountdownSec: Int
+        get() = (activeCountdownMs / 1000L).toInt().coerceAtLeast(0)
 
     val countdownRunning: Boolean get() = countdownEndsAtMs != null
 
@@ -163,6 +202,8 @@ data class BroadcastGraphicsState(
                 countdownEnabled = true,
                 countdownLabel = "DRAW IN",
                 countdownDurationSec = 300,
+                timerPosition = GfxTimerPosition.TOP_CENTER,
+                timerSize = GfxTimerSize.LARGE,
                 tickerTag = "@kingdemic",
                 tickerText = "Comment 'WIN' + Share Live",
             ),
@@ -179,6 +220,8 @@ data class BroadcastGraphicsState(
                 countdownEnabled = true,
                 countdownLabel = "CLOSES IN",
                 countdownDurationSec = 180,
+                timerPosition = GfxTimerPosition.TOP_CENTER,
+                timerSize = GfxTimerSize.LARGE,
                 tickerTag = "LIVE DROP",
                 tickerText = "DM 'DROP' for early access",
             ),
@@ -193,6 +236,8 @@ data class BroadcastGraphicsState(
                 accent = GfxAccent.GOLD,
                 bannerSlot = GfxBannerSlot.LOWER_SAFE,
                 countdownEnabled = false,
+                timerPosition = GfxTimerPosition.INLINE,
+                timerSize = GfxTimerSize.COMPACT,
                 tickerTag = "@kingdemic",
                 tickerText = "New Reels & Lives every week",
             ),
@@ -207,6 +252,8 @@ data class BroadcastGraphicsState(
                 accent = GfxAccent.COBALT,
                 bannerSlot = GfxBannerSlot.LOWER_SAFE,
                 countdownEnabled = false,
+                timerPosition = GfxTimerPosition.INLINE,
+                timerSize = GfxTimerSize.COMPACT,
                 tickerTag = "Q&A LIVE",
                 tickerText = "Ask anything in the chat",
             ),
@@ -215,8 +262,8 @@ data class BroadcastGraphicsState(
 }
 
 /**
- * Owns broadcast graphic state, persistence, countdown ticking, custom PNG import, off-main-thread
- * rendering, and live submission to [MonitorCleanPictureTap].
+ * Owns broadcast graphic state, persistence, ~15fps double-buffered animated countdown rendering,
+ * custom PNG import, and live submission to [MonitorCleanPictureTap].
  */
 class BroadcastGraphicsController(
     context: Context,
@@ -229,8 +276,8 @@ class BroadcastGraphicsController(
     private val _state = MutableStateFlow(loadState())
     val state: StateFlow<BroadcastGraphicsState> = _state.asStateFlow()
 
-    private val _previewBitmap = MutableStateFlow<ImageBitmap?>(null)
-    val previewBitmap: StateFlow<ImageBitmap?> = _previewBitmap.asStateFlow()
+    private val _previewFrame = MutableStateFlow<GfxPreviewFrame?>(null)
+    val previewFrame: StateFlow<GfxPreviewFrame?> = _previewFrame.asStateFlow()
 
     private val _isVertical = MutableStateFlow(true)
     val isVertical: StateFlow<Boolean> = _isVertical.asStateFlow()
@@ -240,9 +287,25 @@ class BroadcastGraphicsController(
     private var renderJob: Job? = null
     private var tickJob: Job? = null
 
+    // Reusable double-buffered offscreen canvas & RGBA upload buffers (zero per-frame heap churn).
+    private val bufferLock = Any()
+    private var bufW = 0
+    private var bufH = 0
+    private var bufIdx = 0
+    private val bitmaps = arrayOfNulls<Bitmap>(2)
+    private val imageBitmaps = arrayOfNulls<ImageBitmap>(2)
+    private val rgbaBuffers = arrayOfNulls<ByteArray>(2)
+
     init {
         scheduleRender()
         ensureTicker()
+    }
+
+    /** Returns true once on the first launch after upgrading so the monitor starts clean in Simple mode. */
+    fun consumeFirstSimpleHudInit(): Boolean {
+        if (prefs.getBoolean(KEY_SIMPLE_HUD_INIT, false)) return false
+        prefs.edit().putBoolean(KEY_SIMPLE_HUD_INIT, true).apply()
+        return true
     }
 
     fun setVertical(vertical: Boolean) {
@@ -275,6 +338,8 @@ class BroadcastGraphicsController(
                 countdownDurationSec = preset.countdownDurationSec,
                 countdownEndsAtMs = null,
                 countdownRemainingSec = preset.countdownDurationSec,
+                timerPosition = preset.timerPosition,
+                timerSize = preset.timerSize,
                 tickerEnabled = preset.tickerEnabled,
                 tickerTag = preset.tickerTag,
                 tickerText = preset.tickerText,
@@ -300,6 +365,8 @@ class BroadcastGraphicsController(
                 countdownEnabled = current.countdownEnabled,
                 countdownLabel = current.countdownLabel,
                 countdownDurationSec = current.countdownDurationSec,
+                timerPosition = current.timerPosition,
+                timerSize = current.timerSize,
                 tickerEnabled = current.tickerEnabled,
                 tickerTag = current.tickerTag,
                 tickerText = current.tickerText,
@@ -394,7 +461,8 @@ class BroadcastGraphicsController(
 
     private fun ensureTicker() {
         val snapshot = _state.value
-        val needsTick = snapshot.countdownEnabled && snapshot.countdownEndsAtMs != null
+        val needsTick = snapshot.enabled && snapshot.countdownEnabled &&
+            (snapshot.countdownEndsAtMs != null || snapshot.timerSize != GfxTimerSize.COMPACT || snapshot.countdownRemainingSec == 0)
         if (!needsTick) {
             tickJob?.cancel()
             tickJob = null
@@ -403,43 +471,71 @@ class BroadcastGraphicsController(
         if (tickJob?.isActive == true) return
         tickJob = scope.launch {
             while (isActive) {
-                delay(1000L)
+                delay(ANIM_FRAME_MS)
                 val current = _state.value
-                val end = current.countdownEndsAtMs ?: break
-                val remaining = ((end - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L).toInt()
-                if (remaining == 0) {
-                    _state.value = current.copy(countdownEndsAtMs = null, countdownRemainingSec = 0)
-                    saveState(_state.value)
-                    scheduleRender()
-                    break
-                } else {
-                    scheduleRender()
+                if (!current.enabled || !current.countdownEnabled) break
+                val end = current.countdownEndsAtMs
+                if (end != null) {
+                    val remainingMs = (end - System.currentTimeMillis()).coerceAtLeast(0L)
+                    if (remainingMs == 0L) {
+                        _state.value = current.copy(countdownEndsAtMs = null, countdownRemainingSec = 0)
+                        saveState(_state.value)
+                    }
                 }
+                renderFrameSync()
             }
         }
     }
 
     private fun scheduleRender() {
         val snapshot = _state.value
-        val vertical = _isVertical.value
         renderJob?.cancel()
         if (!snapshot.enabled) {
             cleanPicture?.setBroadcastOverlay(null)
-            _previewBitmap.value = null
+            _previewFrame.value = null
             return
         }
         renderJob = scope.launch(Dispatchers.Default) {
-            val width = if (vertical) 720 else 1280
-            val height = if (vertical) 1280 else 720
-            val logo = loadLogoIfNeeded(snapshot.imagePath)
-            val bitmap = BroadcastGraphicsRenderer.render(appContext, snapshot, width, height, logo)
-            val rgba = ByteArray(width * height * 4)
-            bitmap.copyPixelsToBuffer(ByteBuffer.wrap(rgba))
-            val version = versionCounter.incrementAndGet()
-            cleanPicture?.setBroadcastOverlay(MonitorBroadcastOverlay(width, height, rgba, version))
-            val preview = bitmap.asImageBitmap()
-            withContext(Dispatchers.Main.immediate) {
-                _previewBitmap.value = preview
+            renderFrameSync()
+        }
+    }
+
+    private suspend fun renderFrameSync() {
+        val snapshot = _state.value
+        if (!snapshot.enabled) return
+        val vertical = _isVertical.value
+        val width = if (vertical) 720 else 1280
+        val height = if (vertical) 1280 else 720
+        val logo = loadLogoIfNeeded(snapshot.imagePath)
+        val nowMs = System.currentTimeMillis()
+        val remainingMs = snapshot.activeCountdownMs
+
+        val (bmp, imgBmp, rgba) = synchronized(bufferLock) {
+            if (bufW != width || bufH != height || bitmaps[0] == null) {
+                bufW = width
+                bufH = height
+                for (i in 0..1) {
+                    val b = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                    bitmaps[i] = b
+                    imageBitmaps[i] = b.asImageBitmap()
+                    rgbaBuffers[i] = ByteArray(width * height * 4)
+                }
+                bufIdx = 0
+            }
+            val slot = bufIdx
+            bufIdx = 1 - bufIdx
+            Triple(bitmaps[slot]!!, imageBitmaps[slot]!!, rgbaBuffers[slot]!!)
+        }
+
+        bmp.eraseColor(Color.TRANSPARENT)
+        BroadcastGraphicsRenderer.render(appContext, snapshot, width, height, logo, nowMs, remainingMs, bmp)
+        bmp.copyPixelsToBuffer(ByteBuffer.wrap(rgba))
+        val version = versionCounter.incrementAndGet()
+        cleanPicture?.setBroadcastOverlay(MonitorBroadcastOverlay(width, height, rgba, version))
+        val frame = GfxPreviewFrame(imgBmp, version)
+        withContext(Dispatchers.Main.immediate) {
+            if (_state.value.enabled) {
+                _previewFrame.value = frame
             }
         }
     }
@@ -484,6 +580,8 @@ class BroadcastGraphicsController(
                     .put("countdownEnabled", p.countdownEnabled)
                     .put("countdownLabel", p.countdownLabel)
                     .put("countdownDurationSec", p.countdownDurationSec)
+                    .put("timerPosition", p.timerPosition.name)
+                    .put("timerSize", p.timerSize.name)
                     .put("tickerEnabled", p.tickerEnabled)
                     .put("tickerTag", p.tickerTag)
                     .put("tickerText", p.tickerText)
@@ -503,6 +601,8 @@ class BroadcastGraphicsController(
             .put("countdownLabel", s.countdownLabel)
             .put("countdownDurationSec", s.countdownDurationSec)
             .put("countdownRemainingSec", s.activeCountdownSec)
+            .put("timerPosition", s.timerPosition.name)
+            .put("timerSize", s.timerSize.name)
             .put("tickerEnabled", s.tickerEnabled)
             .put("tickerTag", s.tickerTag)
             .put("tickerText", s.tickerText)
@@ -523,21 +623,30 @@ class BroadcastGraphicsController(
                 if (presetsArr != null) {
                     for (i in 0 until presetsArr.length()) {
                         val p = presetsArr.optJSONObject(i) ?: continue
-                        val fallbackStyle = when (p.optString("id")) {
+                        val id = p.optString("id", "preset-$i")
+                        val fallbackStyle = when (id) {
                             "flash_drop" -> GfxStyle.SHADOW_GLOW
                             "follow_share" -> GfxStyle.EDITORIAL
                             "live_qa" -> GfxStyle.BROADCAST
                             else -> GfxStyle.IG_NATIVE
                         }
-                        val fallbackFont = when (p.optString("id")) {
+                        val fallbackFont = when (id) {
                             "flash_drop" -> GfxFont.ANTON
                             "follow_share" -> GfxFont.EDITORIAL_SERIF
                             "live_qa" -> GfxFont.JAKARTA
                             else -> GfxFont.MONTSERRAT
                         }
+                        val fallbackTimerPos = when (id) {
+                            "giveaway", "flash_drop" -> GfxTimerPosition.TOP_CENTER
+                            else -> GfxTimerPosition.INLINE
+                        }
+                        val fallbackTimerSize = when (id) {
+                            "giveaway", "flash_drop" -> GfxTimerSize.LARGE
+                            else -> GfxTimerSize.COMPACT
+                        }
                         add(
                             BroadcastGfxPreset(
-                                id = p.optString("id", "preset-$i"),
+                                id = id,
                                 name = p.optString("name", "Preset"),
                                 style = if (p.has("style")) GfxStyle.fromName(p.optString("style")) else fallbackStyle,
                                 font = if (p.has("font")) GfxFont.fromName(p.optString("font")) else fallbackFont,
@@ -550,6 +659,8 @@ class BroadcastGraphicsController(
                                 countdownEnabled = p.optBoolean("countdownEnabled", false),
                                 countdownLabel = p.optString("countdownLabel", "ENDS IN"),
                                 countdownDurationSec = p.optInt("countdownDurationSec", 300),
+                                timerPosition = if (p.has("timerPosition")) GfxTimerPosition.fromName(p.optString("timerPosition")) else fallbackTimerPos,
+                                timerSize = if (p.has("timerSize")) GfxTimerSize.fromName(p.optString("timerSize")) else fallbackTimerSize,
                                 tickerEnabled = p.optBoolean("tickerEnabled", true),
                                 tickerTag = p.optString("tickerTag", "@kingdemic"),
                                 tickerText = p.optString("tickerText", ""),
@@ -575,6 +686,8 @@ class BroadcastGraphicsController(
                 countdownDurationSec = o.optInt("countdownDurationSec", 300).coerceIn(10, 3600),
                 countdownEndsAtMs = null,
                 countdownRemainingSec = o.optInt("countdownRemainingSec", 300).coerceIn(0, 3600),
+                timerPosition = GfxTimerPosition.fromName(o.optString("timerPosition")),
+                timerSize = GfxTimerSize.fromName(o.optString("timerSize")),
                 tickerEnabled = o.optBoolean("tickerEnabled", true),
                 tickerTag = o.optString("tickerTag", "@kingdemic"),
                 tickerText = o.optString("tickerText", "Comment 'WIN' + Share Live"),
@@ -595,12 +708,22 @@ class BroadcastGraphicsController(
             cachedLogoBitmap?.recycle()
             cachedLogoBitmap = null
         }
+        synchronized(bufferLock) {
+            bitmaps[0] = null
+            bitmaps[1] = null
+            imageBitmaps[0] = null
+            imageBitmaps[1] = null
+            rgbaBuffers[0] = null
+            rgbaBuffers[1] = null
+        }
     }
 
     private companion object {
         const val TAG = "BroadcastGfx"
         const val PREFS_NAME = "openinstacine.broadcast_gfx"
         const val KEY_STATE = "state_json"
+        const val KEY_SIMPLE_HUD_INIT = "simple_hud_initialized"
         const val MAX_LOGO_DIM = 512
+        const val ANIM_FRAME_MS = 66L // ~15 fps smooth animated countdowns & sheen sweeps
     }
 }

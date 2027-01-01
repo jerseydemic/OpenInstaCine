@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -17,6 +18,7 @@ import android.text.TextPaint
 import android.text.style.ForegroundColorSpan
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * Thread-safe bank of bundled pro creator TrueType fonts from `assets/fonts/`.
@@ -62,7 +64,7 @@ private object BroadcastFontBank {
 
 /**
  * Pure Android Canvas renderer producing studio-grade Instagram creator live stream overlays
- * (ARGB_8888 premultiplied) aligned to IG Live's 9:16 safe zones.
+ * (ARGB_8888 premultiplied) with 15fps animated multi-position countdown timers.
  */
 internal object BroadcastGraphicsRenderer {
     fun render(
@@ -71,8 +73,11 @@ internal object BroadcastGraphicsRenderer {
         width: Int,
         height: Int,
         logo: Bitmap?,
+        animTimeMs: Long = System.currentTimeMillis(),
+        remainingMs: Long = state.activeCountdownMs,
+        targetBitmap: Bitmap? = null,
     ): Bitmap {
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val bitmap = targetBitmap ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val vertical = height > width
         val u = min(width, height) / 720f
@@ -85,28 +90,342 @@ internal object BroadcastGraphicsRenderer {
         val tickerTop = if (vertical) 0.688f * height else 0.85f * height
         val lowerAnchorBottom = if (showTicker) tickerTop - 16f * u else (if (vertical) 0.72f else 0.90f) * height
 
+        val inlineTimer = state.countdownEnabled && state.timerPosition == GfxTimerPosition.INLINE && state.bannerEnabled
+        val standaloneTimer = state.countdownEnabled && !inlineTimer
+
+        var bannerTop = lowerAnchorBottom
         if (state.bannerEnabled) {
-            when (state.style) {
-                GfxStyle.IG_NATIVE -> drawIgNative(context, canvas, state, width, height, vertical, u, lowerAnchorBottom)
-                GfxStyle.SHADOW_GLOW -> drawShadowGlow(context, canvas, state, width, height, vertical, u, lowerAnchorBottom)
-                GfxStyle.EDITORIAL -> drawEditorial(context, canvas, state, width, height, vertical, u, lowerAnchorBottom)
-                GfxStyle.BROADCAST -> drawBroadcast(context, canvas, state, width, height, vertical, u, lowerAnchorBottom)
+            bannerTop = when (state.style) {
+                GfxStyle.IG_NATIVE -> drawIgNative(context, canvas, state, width, height, vertical, u, lowerAnchorBottom, inlineTimer, animTimeMs, remainingMs)
+                GfxStyle.SHADOW_GLOW -> drawShadowGlow(context, canvas, state, width, height, vertical, u, lowerAnchorBottom, inlineTimer, animTimeMs, remainingMs)
+                GfxStyle.EDITORIAL -> drawEditorial(context, canvas, state, width, height, vertical, u, lowerAnchorBottom, inlineTimer, animTimeMs, remainingMs)
+                GfxStyle.BROADCAST -> drawBroadcast(context, canvas, state, width, height, vertical, u, lowerAnchorBottom, inlineTimer, animTimeMs, remainingMs)
             }
-        } else if (state.countdownEnabled) {
-            drawStandaloneCountdown(context, canvas, state, width, height, vertical, u, lowerAnchorBottom)
         }
 
         if (showTicker) {
             drawTicker(context, canvas, state, width, tickerTop, vertical, u)
         }
 
+        if (standaloneTimer) {
+            val avoidBannerTop = if (state.bannerEnabled && state.bannerSlot == GfxBannerSlot.LOWER_SAFE) {
+                bannerTop - 18f * u
+            } else {
+                lowerAnchorBottom
+            }
+            drawAnimatedCountdown(context, canvas, state, width, height, vertical, u, avoidBannerTop, animTimeMs, remainingMs)
+        }
+
         return bitmap
     }
 
     // -------------------------------------------------------------------------
+    // Animated Multi-Position Countdown Widget (Compact / Large / Hero)
+    // -------------------------------------------------------------------------
+    private fun drawAnimatedCountdown(
+        context: Context,
+        canvas: Canvas,
+        state: BroadcastGraphicsState,
+        width: Int,
+        height: Int,
+        vertical: Boolean,
+        u: Float,
+        aboveChatBottom: Float,
+        animTimeMs: Long,
+        remainingMs: Long,
+    ) {
+        val urgent = remainingMs in 1L..9_999L
+        val warning = remainingMs in 10_000L..30_000L
+        val finished = remainingMs <= 0L
+        val running = state.countdownRunning
+
+        val clockText = formatAnimatedClock(remainingMs)
+        val labelText = state.countdownLabel.trim().uppercase().ifEmpty { "COUNTDOWN" }
+        val durationMs = (state.countdownDurationSec.coerceAtLeast(1) * 1000L).toFloat()
+        val progress = (remainingMs.toFloat() / durationMs).coerceIn(0f, 1f)
+
+        // Smooth animation curves derived from wall time + remainingMs
+        val pulse = (0.5 + 0.5 * sin(animTimeMs / (if (urgent || finished) 140.0 else 320.0))).toFloat()
+        val elapsedSinceTickMs = if (running && !finished) (1000L - (remainingMs % 1000L)) % 1000L else 1000L
+        val tickDecay = (1f - elapsedSinceTickMs / 240f).coerceIn(0f, 1f)
+        val popScale = 1f + tickDecay * (if (urgent) 0.14f else 0.08f)
+        val ringProgress = (elapsedSinceTickMs / 460f).coerceIn(0f, 1f)
+        val sheenPhase = (animTimeMs % 3200L) / 3200f
+
+        val activeColor = when {
+            finished || urgent -> 0xFFFF3B5C.toInt()
+            warning -> 0xFFFF8A3D.toInt()
+            else -> state.accent.primaryArgb
+        }
+        val activeGlow = withAlpha(activeColor, if (urgent || finished) 0.65f + 0.25f * pulse else 0.45f + 0.18f * pulse)
+
+        val size = state.timerSize
+        val clockSizeSp = when (size) {
+            GfxTimerSize.COMPACT -> if (vertical) 26f else 24f
+            GfxTimerSize.LARGE -> if (vertical) 48f else 42f
+            GfxTimerSize.HERO -> if (vertical) 76f else 66f
+        }
+        val labelSizeSp = when (size) {
+            GfxTimerSize.COMPACT -> 12f
+            GfxTimerSize.LARGE -> 14.5f
+            GfxTimerSize.HERO -> 18f
+        }
+        val padX = when (size) {
+            GfxTimerSize.COMPACT -> 20f * u
+            GfxTimerSize.LARGE -> 30f * u
+            GfxTimerSize.HERO -> 42f * u
+        }
+        val padY = when (size) {
+            GfxTimerSize.COMPACT -> 11f * u
+            GfxTimerSize.LARGE -> 18f * u
+            GfxTimerSize.HERO -> 26f * u
+        }
+        val barH = when (size) {
+            GfxTimerSize.COMPACT -> 4f * u
+            GfxTimerSize.LARGE -> 7f * u
+            GfxTimerSize.HERO -> 10f * u
+        }
+        val gapAfterLabel = when (size) {
+            GfxTimerSize.COMPACT -> 6f * u
+            GfxTimerSize.LARGE -> 8f * u
+            GfxTimerSize.HERO -> 12f * u
+        }
+        val gapBeforeBar = when (size) {
+            GfxTimerSize.COMPACT -> 7f * u
+            GfxTimerSize.LARGE -> 12f * u
+            GfxTimerSize.HERO -> 16f * u
+        }
+
+        val clockPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+            color = if (finished && pulse > 0.55f) activeColor else Color.WHITE
+            textSize = (if (finished) clockSizeSp * 0.72f else clockSizeSp) * u
+            typeface = BroadcastFontBank.monoBold(context)
+            fontFeatureSettings = "tnum"
+        }
+        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+            color = activeColor
+            textSize = labelSizeSp * u
+            typeface = BroadcastFontBank.eyebrow(context)
+            letterSpacing = 0.14f
+        }
+
+        // Reserve stable width using widest sample string so card never jitters as digits change
+        val widthSample = when {
+            finished -> "TIME'S UP!"
+            urgent -> "00:00.0"
+            else -> "00:00"
+        }
+        val clockMeasure = maxOf(clockPaint.measureText(clockText), clockPaint.measureText(widthSample))
+        val dotR = (if (size == GfxTimerSize.HERO) 7f else if (size == GfxTimerSize.LARGE) 5.5f else 4.2f) * u
+        val labelRowW = dotR * 2f + 9f * u + labelPaint.measureText(labelText)
+        val minW = when (size) {
+            GfxTimerSize.COMPACT -> 150f * u
+            GfxTimerSize.LARGE -> 260f * u
+            GfxTimerSize.HERO -> if (vertical) 420f * u else 400f * u
+        }
+        val maxW = width - (if (vertical) 48f else 80f) * u
+        val cardW = (maxOf(clockMeasure, labelRowW) + padX * 2f).coerceIn(minW.coerceAtMost(maxW), maxW)
+
+        val lfm = labelPaint.fontMetrics
+        val labelH = (lfm.descent - lfm.ascent) * 0.85f
+        val cfm = clockPaint.fontMetrics
+        val clockH = (cfm.descent - cfm.ascent) * 0.82f
+        val cardH = padY + labelH + gapAfterLabel + clockH + gapBeforeBar + barH + padY
+
+        val sidePad = (if (vertical) 32f else 52f) * u
+        val topPad = (if (vertical) 0.135f else 0.05f) * height
+
+        val rectLeft = when (state.timerPosition) {
+            GfxTimerPosition.TOP_LEFT -> sidePad
+            GfxTimerPosition.TOP_RIGHT -> width - sidePad - cardW
+            GfxTimerPosition.TOP_CENTER,
+            GfxTimerPosition.CENTER_HERO,
+            GfxTimerPosition.ABOVE_CHAT,
+            GfxTimerPosition.INLINE,
+            -> (width - cardW) / 2f
+        }
+        val rectTop = when (state.timerPosition) {
+            GfxTimerPosition.TOP_LEFT,
+            GfxTimerPosition.TOP_RIGHT,
+            GfxTimerPosition.TOP_CENTER,
+            -> topPad
+            GfxTimerPosition.CENTER_HERO -> {
+                val targetCy = (if (vertical) 0.36f else 0.42f) * height
+                (targetCy - cardH / 2f).coerceAtLeast(topPad)
+            }
+            GfxTimerPosition.ABOVE_CHAT,
+            GfxTimerPosition.INLINE,
+            -> (aboveChatBottom - cardH).coerceAtLeast(topPad)
+        }
+        val rect = RectF(rectLeft, rectTop, rectLeft + cardW, rectTop + cardH)
+        val radius = when (state.gfxCornerStyle()) {
+            GfxCornerStyle.SHARP -> 14f * u
+            GfxCornerStyle.ROUND -> when (size) {
+                GfxTimerSize.COMPACT -> 18f * u
+                GfxTimerSize.LARGE -> 24f * u
+                GfxTimerSize.HERO -> 32f * u
+            }
+        }
+
+        // Expanding outer shockwave ring on every whole-second tick (LARGE & HERO)
+        if (size != GfxTimerSize.COMPACT && ((running && !finished && ringProgress < 0.99f) || finished)) {
+            val rp = if (finished) pulse else ringProgress
+            val expand = (if (size == GfxTimerSize.HERO) 26f else 18f) * u * rp
+            val alpha = (1f - rp) * (1f - rp) * (if (urgent || finished) 0.72f else 0.45f)
+            val ringRect = RectF(rect.left - expand, rect.top - expand, rect.right + expand, rect.bottom + expand)
+            canvas.drawRoundRect(ringRect, radius + expand, radius + expand, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = (if (size == GfxTimerSize.HERO) 4f else 2.8f) * u
+                color = withAlpha(activeColor, alpha)
+            })
+        }
+
+        // Card backdrop styled cleanly to match the active GfxStyle
+        val bgTop = when (state.style) {
+            GfxStyle.IG_NATIVE -> 0xE60B0D12.toInt()
+            GfxStyle.SHADOW_GLOW -> 0xC8090A0F.toInt()
+            GfxStyle.EDITORIAL -> 0xD60C0E14.toInt()
+            GfxStyle.BROADCAST -> 0xEC0B0E16.toInt()
+        }
+        val bgBot = when (state.style) {
+            GfxStyle.IG_NATIVE -> 0xE6050608.toInt()
+            GfxStyle.SHADOW_GLOW -> 0xD805060A.toInt()
+            GfxStyle.EDITORIAL -> 0xE206070B.toInt()
+            GfxStyle.BROADCAST -> 0xF206070B.toInt()
+        }
+        canvas.drawRoundRect(rect, radius, radius, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                rect.left, rect.top, rect.left, rect.bottom,
+                intArrayOf(bgTop, bgBot),
+                null, Shader.TileMode.CLAMP,
+            )
+            setShadowLayer(
+                (if (urgent || finished) 26f else 20f) * u,
+                0f,
+                (if (size == GfxTimerSize.HERO) 10f else 6f) * u,
+                if (urgent || finished) activeGlow else 0xAA000000.toInt(),
+            )
+        })
+
+        // Specular diagonal glass light-sheen sweep clipped cleanly inside the card
+        if (sheenPhase < 0.42f) {
+            val sp = sheenPhase / 0.42f
+            val sweepW = rect.width() * 0.38f
+            val sx = rect.left - sweepW + (rect.width() + sweepW * 2.2f) * sp
+            canvas.save()
+            val clipPath = Path().apply { addRoundRect(rect, radius, radius, Path.Direction.CW) }
+            canvas.clipPath(clipPath)
+            canvas.drawRect(
+                rect.left, rect.top, rect.right, rect.bottom,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = LinearGradient(
+                        sx, rect.top, sx + sweepW, rect.bottom,
+                        intArrayOf(0x00FFFFFF, 0x26FFFFFF, 0x00FFFFFF),
+                        floatArrayOf(0f, 0.5f, 1f),
+                        Shader.TileMode.CLAMP,
+                    )
+                },
+            )
+            canvas.restore()
+        }
+
+        // Subtle left stripe for BROADCAST style
+        if (state.style == GfxStyle.BROADCAST) {
+            val stripeW = (if (size == GfxTimerSize.HERO) 9f else 6.5f) * u
+            canvas.save()
+            val clipPath = Path().apply { addRoundRect(rect, radius, radius, Path.Direction.CW) }
+            canvas.clipPath(clipPath)
+            canvas.drawRect(
+                rect.left, rect.top, rect.left + stripeW, rect.bottom,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = LinearGradient(
+                        0f, rect.top, 0f, rect.bottom,
+                        intArrayOf(activeColor, withAlpha(activeColor, 0.55f)),
+                        null, Shader.TileMode.CLAMP,
+                    )
+                },
+            )
+            canvas.restore()
+        }
+
+        // Outer specular / active glow border
+        canvas.drawRoundRect(rect, radius, radius, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = (if (size == GfxTimerSize.HERO) 2.4f else 1.7f) * u
+            shader = LinearGradient(
+                rect.left, rect.top, rect.left, rect.bottom,
+                intArrayOf(
+                    withAlpha(if (urgent || finished) activeColor else Color.WHITE, if (urgent || finished) 0.92f else 0.52f),
+                    withAlpha(activeColor, if (urgent || finished) 0.55f else 0.25f),
+                ),
+                null, Shader.TileMode.CLAMP,
+            )
+        })
+
+        // Label row (breathing live dot + uppercase eyebrow)
+        val labelCy = rect.top + padY + labelH / 2f
+        val rowStartX = rect.centerX() - labelRowW / 2f
+        canvas.drawCircle(rowStartX + dotR, labelCy, dotR * (0.88f + 0.18f * pulse), Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (running || urgent || finished) activeColor else withAlpha(activeColor, 0.7f)
+            setShadowLayer(12f * u * (0.5f + 0.5f * pulse), 0f, 0f, activeGlow)
+        })
+        canvas.drawText(
+            labelText,
+            rowStartX + dotR * 2f + 9f * u,
+            labelCy - (lfm.ascent + lfm.descent) / 2f,
+            labelPaint,
+        )
+
+        // Hero clock readout with per-second spring pop scale
+        val clockCy = rect.top + padY + labelH + gapAfterLabel + clockH / 2f
+        canvas.save()
+        if (running && !finished) {
+            canvas.scale(popScale, popScale, rect.centerX(), clockCy)
+        } else if (finished) {
+            val finScale = 1f + 0.04f * pulse
+            canvas.scale(finScale, finScale, rect.centerX(), clockCy)
+        }
+        if (urgent || finished || state.style == GfxStyle.SHADOW_GLOW) {
+            clockPaint.setShadowLayer(
+                (if (size == GfxTimerSize.HERO) 24f else 14f) * u,
+                0f, 0f,
+                activeGlow,
+            )
+        } else {
+            clockPaint.setShadowLayer(10f * u, 0f, 4f * u, 0xBB000000.toInt())
+        }
+        val tw = clockPaint.measureText(clockText)
+        canvas.drawText(clockText, rect.centerX() - tw / 2f, clockCy - (cfm.ascent + cfm.descent) / 2f, clockPaint)
+        canvas.restore()
+
+        // Smooth continuous progress track + glowing fill tip orb
+        val barTop = rect.bottom - padY - barH
+        val trackRect = RectF(rect.left + padX, barTop, rect.right - padX, barTop + barH)
+        canvas.drawRoundRect(trackRect, barH / 2f, barH / 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x33FFFFFF
+        })
+        val fillW = (trackRect.width() * progress).coerceAtLeast(if (progress > 0f) barH else 0f)
+        if (fillW > 0f) {
+            val fillRect = RectF(trackRect.left, trackRect.top, trackRect.left + fillW, trackRect.bottom)
+            canvas.drawRoundRect(fillRect, barH / 2f, barH / 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    fillRect.left, fillRect.top, fillRect.right, fillRect.top,
+                    intArrayOf(withAlpha(activeColor, 0.72f), activeColor),
+                    null, Shader.TileMode.CLAMP,
+                )
+                setShadowLayer(10f * u, 0f, 0f, activeGlow)
+            })
+            if (size != GfxTimerSize.COMPACT && running && !finished) {
+                canvas.drawCircle(fillRect.right, fillRect.centerY(), barH * 0.85f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    setShadowLayer(12f * u, 0f, 0f, activeColor)
+                })
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Style 1: IG_NATIVE (@rich_anthill / @therealjumperguy)
-    // Pure white sticker pill + dark-frosted mono timer + ZERO boxy card behind headline.
-    // Crisp tight-tracked display text with thin dark contour + soft diffused shadow.
     // -------------------------------------------------------------------------
     private fun drawIgNative(
         context: Context,
@@ -117,7 +436,10 @@ internal object BroadcastGraphicsRenderer {
         vertical: Boolean,
         u: Float,
         lowerAnchorBottom: Float,
-    ) {
+        inlineTimer: Boolean,
+        animTimeMs: Long,
+        remainingMs: Long,
+    ): Float {
         val sideMargin = (if (vertical) 36f else 56f) * u
         val maxW = if (vertical) width - sideMargin * 2f else min(width * 0.62f, 720f * u)
         val innerW = maxW.roundToInt().coerceAtLeast(120)
@@ -125,8 +447,7 @@ internal object BroadcastGraphicsRenderer {
 
         val badgeText = state.badgeText.trim().uppercase()
         val hasBadge = badgeText.isNotEmpty()
-        val hasTimer = state.countdownEnabled
-        val headerH = if (hasBadge || hasTimer) 40f * u else 0f
+        val headerH = if (hasBadge || inlineTimer) 40f * u else 0f
 
         val headlineText = normalizeHeadline(state.headline.trim(), state.font)
         val headlineFill = createHeadlinePaint(context, state.font, vertical, u, 44f, 38f).apply {
@@ -168,16 +489,16 @@ internal object BroadcastGraphicsRenderer {
 
         if (headerH > 0f) {
             val badgeW = if (hasBadge) measureStickerPill(context, badgeText, headerH, u) else 0f
-            val timerW = if (hasTimer) measureTimerPill(context, state.countdownLabel, state.activeCountdownSec, headerH, u) else 0f
-            val gap = if (hasBadge && hasTimer) 10f * u else 0f
+            val timerW = if (inlineTimer) measureTimerPill(context, state.countdownLabel, remainingMs, headerH, u) else 0f
+            val gap = if (hasBadge && inlineTimer) 10f * u else 0f
             val rowW = badgeW + gap + timerW
             var x = if (vertical) centerX - rowW / 2f else sideMargin
             if (hasBadge) {
                 drawWhiteStickerPill(context, canvas, badgeText, x, y, headerH, state.accent, u)
                 x += badgeW + gap
             }
-            if (hasTimer) {
-                drawTimerPill(context, canvas, state.countdownLabel, state.activeCountdownSec, x + timerW, y, headerH, state.accent, GfxStyle.IG_NATIVE, u)
+            if (inlineTimer) {
+                drawTimerPill(context, canvas, state.countdownLabel, remainingMs, state.countdownDurationSec, state.countdownRunning, x + timerW, y, headerH, state.accent, GfxStyle.IG_NATIVE, animTimeMs, u)
             }
             y += headerH + 10f * u
         }
@@ -210,12 +531,11 @@ internal object BroadcastGraphicsRenderer {
             val ty = pill.centerY() - (fm.ascent + fm.descent) / 2f
             canvas.drawText(body, pill.centerX() - tw / 2f, ty, subPaint)
         }
+        return top
     }
 
     // -------------------------------------------------------------------------
     // Style 2: SHADOW_GLOW (@devinjatho)
-    // Feathered vignette backdrop (zero boxes/borders), ZERO outline stroke,
-    // deep multi-pass drop shadow + accent glow highlighting the key token.
     // -------------------------------------------------------------------------
     private fun drawShadowGlow(
         context: Context,
@@ -226,7 +546,10 @@ internal object BroadcastGraphicsRenderer {
         vertical: Boolean,
         u: Float,
         lowerAnchorBottom: Float,
-    ) {
+        inlineTimer: Boolean,
+        animTimeMs: Long,
+        remainingMs: Long,
+    ): Float {
         val sideMargin = (if (vertical) 32f else 56f) * u
         val maxW = if (vertical) width - sideMargin * 2f else min(width * 0.65f, 760f * u)
         val innerW = maxW.roundToInt().coerceAtLeast(120)
@@ -234,8 +557,7 @@ internal object BroadcastGraphicsRenderer {
 
         val badgeText = state.badgeText.trim().uppercase()
         val hasBadge = badgeText.isNotEmpty()
-        val hasTimer = state.countdownEnabled
-        val headerH = if (hasBadge || hasTimer) 38f * u else 0f
+        val headerH = if (hasBadge || inlineTimer) 38f * u else 0f
 
         val headlineRaw = normalizeHeadline(state.headline.trim(), state.font)
         val spanned = buildAccentHeadlineSpan(headlineRaw, state.accent.primaryArgb)
@@ -274,7 +596,6 @@ internal object BroadcastGraphicsRenderer {
 
         val top = resolveTop(state.bannerSlot, height, vertical, totalH, lowerAnchorBottom)
 
-        // Feather-soft scrim gradient behind the typography zone — zero edges, zero boxes.
         val scrimTop = (top - 90f * u).coerceAtLeast(0f)
         val scrimBottom = (top + totalH + 110f * u).coerceAtMost(height.toFloat())
         canvas.drawRect(
@@ -292,16 +613,16 @@ internal object BroadcastGraphicsRenderer {
         var y = top
         if (headerH > 0f) {
             val badgeW = if (hasBadge) measureAccentPill(context, badgeText, headerH, u) else 0f
-            val timerW = if (hasTimer) measureTimerPill(context, state.countdownLabel, state.activeCountdownSec, headerH, u) else 0f
-            val gap = if (hasBadge && hasTimer) 10f * u else 0f
+            val timerW = if (inlineTimer) measureTimerPill(context, state.countdownLabel, remainingMs, headerH, u) else 0f
+            val gap = if (hasBadge && inlineTimer) 10f * u else 0f
             val rowW = badgeW + gap + timerW
             var x = if (vertical) centerX - rowW / 2f else sideMargin
             if (hasBadge) {
                 drawGlowAccentPill(context, canvas, badgeText, x, y, headerH, state.accent, u)
                 x += badgeW + gap
             }
-            if (hasTimer) {
-                drawTimerPill(context, canvas, state.countdownLabel, state.activeCountdownSec, x + timerW, y, headerH, state.accent, GfxStyle.SHADOW_GLOW, u)
+            if (inlineTimer) {
+                drawTimerPill(context, canvas, state.countdownLabel, remainingMs, state.countdownDurationSec, state.countdownRunning, x + timerW, y, headerH, state.accent, GfxStyle.SHADOW_GLOW, animTimeMs, u)
             }
             y += headerH + 10f * u
         }
@@ -323,12 +644,11 @@ internal object BroadcastGraphicsRenderer {
             subLayout.draw(canvas)
             canvas.restore()
         }
+        return top
     }
 
     // -------------------------------------------------------------------------
     // Style 3: EDITORIAL (Gawx / Apple Live Activity)
-    // Smoked obsidian glass card, 1.5px specular gradient border, wide-tracked eyebrow,
-    // Playfair Display Italic / chosen font, luxury restraint.
     // -------------------------------------------------------------------------
     private fun drawEditorial(
         context: Context,
@@ -339,18 +659,20 @@ internal object BroadcastGraphicsRenderer {
         vertical: Boolean,
         u: Float,
         lowerAnchorBottom: Float,
-    ) {
+        inlineTimer: Boolean,
+        animTimeMs: Long,
+        remainingMs: Long,
+    ): Float {
         val sideMargin = (if (vertical) 36f else 56f) * u
         val maxW = if (vertical) width - sideMargin * 2f else min(width * 0.56f, 660f * u)
-        val left = if (vertical) sideMargin else sideMargin
+        val left = sideMargin
         val padX = 28f * u
         val padY = 22f * u
         val innerW = (maxW - padX * 2f).roundToInt().coerceAtLeast(120)
 
         val badgeText = state.badgeText.trim().uppercase()
         val hasBadge = badgeText.isNotEmpty()
-        val hasTimer = state.countdownEnabled
-        val headerH = if (hasBadge || hasTimer) 32f * u else 0f
+        val headerH = if (hasBadge || inlineTimer) 32f * u else 0f
 
         val headlineText = state.headline.trim()
         val headlinePaint = createHeadlinePaint(context, state.font, vertical, u, 38f, 32f).apply {
@@ -384,7 +706,6 @@ internal object BroadcastGraphicsRenderer {
         val rect = RectF(left, top, left + maxW, top + cardH)
         val radius = 26f * u
 
-        // Smoked obsidian glass body + soft elevation shadow
         canvas.drawRoundRect(rect, radius, radius, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 rect.left, rect.top, rect.left, rect.bottom,
@@ -393,8 +714,6 @@ internal object BroadcastGraphicsRenderer {
             )
             setShadowLayer(24f * u, 0f, 10f * u, 0x99000000.toInt())
         })
-
-        // Specular 1.5px top-to-bottom white border gradient (Apple Live Activity feel)
         canvas.drawRoundRect(rect, radius, radius, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 1.6f * u
@@ -405,8 +724,6 @@ internal object BroadcastGraphicsRenderer {
                 Shader.TileMode.CLAMP,
             )
         })
-
-        // Delicate fading accent hairline inside top edge
         val lineRect = RectF(rect.left + padX, rect.top + 1.5f * u, rect.right - padX, rect.top + 4f * u)
         canvas.drawRoundRect(lineRect, 1.5f * u, 1.5f * u, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
@@ -433,11 +750,10 @@ internal object BroadcastGraphicsRenderer {
                     letterSpacing = 0.16f
                 }
                 val fm = eyePaint.fontMetrics
-                val ey = dotY - (fm.ascent + fm.descent) / 2f
-                canvas.drawText(badgeText, dotX + dotR + 10f * u, ey, eyePaint)
+                canvas.drawText(badgeText, dotX + dotR + 10f * u, dotY - (fm.ascent + fm.descent) / 2f, eyePaint)
             }
-            if (hasTimer) {
-                drawMinimalTimer(context, canvas, state.countdownLabel, state.activeCountdownSec, rect.right - padX, y, headerH, state.accent, u)
+            if (inlineTimer) {
+                drawMinimalTimer(context, canvas, state.countdownLabel, remainingMs, animTimeMs, rect.right - padX, y, headerH, u)
             }
             y += headerH + 10f * u
         }
@@ -456,12 +772,11 @@ internal object BroadcastGraphicsRenderer {
             subLayout.draw(canvas)
             canvas.restore()
         }
+        return top
     }
 
     // -------------------------------------------------------------------------
-    // Style 4: BROADCAST (modern ESPN / F1 / Kai studio package)
-    // Sharp translucent dark slate bar, bold 5.5dp left gradient accent stripe,
-    // crisp specular hairline border, recessed tabular-nums clock block.
+    // Style 4: BROADCAST (ESPN / F1 / creator studio package)
     // -------------------------------------------------------------------------
     private fun drawBroadcast(
         context: Context,
@@ -472,7 +787,10 @@ internal object BroadcastGraphicsRenderer {
         vertical: Boolean,
         u: Float,
         lowerAnchorBottom: Float,
-    ) {
+        inlineTimer: Boolean,
+        animTimeMs: Long,
+        remainingMs: Long,
+    ): Float {
         val sideMargin = (if (vertical) 32f else 56f) * u
         val maxW = if (vertical) width - sideMargin * 2f else min(width * 0.58f, 700f * u)
         val left = sideMargin
@@ -483,8 +801,7 @@ internal object BroadcastGraphicsRenderer {
 
         val badgeText = state.badgeText.trim().uppercase()
         val hasBadge = badgeText.isNotEmpty()
-        val hasTimer = state.countdownEnabled
-        val headerH = if (hasBadge || hasTimer) 34f * u else 0f
+        val headerH = if (hasBadge || inlineTimer) 34f * u else 0f
 
         val headlineText = normalizeHeadline(state.headline.trim(), state.font)
         val headlinePaint = createHeadlinePaint(context, state.font, vertical, u, 36f, 31f).apply {
@@ -516,7 +833,6 @@ internal object BroadcastGraphicsRenderer {
         val rect = RectF(left, top, left + maxW, top + cardH)
         val radius = 12f * u
 
-        // Studio slate panel
         canvas.drawRoundRect(rect, radius, radius, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 rect.left, rect.top, rect.right, rect.bottom,
@@ -525,12 +841,8 @@ internal object BroadcastGraphicsRenderer {
             )
             setShadowLayer(20f * u, 0f, 8f * u, 0x99000000.toInt())
         })
-
-        // Clip inside rounded rect to paint crisp left vertical accent stripe
         canvas.save()
-        val clipPath = android.graphics.Path().apply {
-            addRoundRect(rect, radius, radius, android.graphics.Path.Direction.CW)
-        }
+        val clipPath = Path().apply { addRoundRect(rect, radius, radius, Path.Direction.CW) }
         canvas.clipPath(clipPath)
         val stripeRect = RectF(rect.left, rect.top, rect.left + stripeW, rect.bottom)
         canvas.drawRect(stripeRect, Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -540,7 +852,6 @@ internal object BroadcastGraphicsRenderer {
                 null, Shader.TileMode.CLAMP,
             )
         })
-        // Subtle ambient wash bleeding off the stripe
         canvas.drawRect(
             rect.left + stripeW, rect.top, rect.left + 120f * u, rect.bottom,
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -552,8 +863,6 @@ internal object BroadcastGraphicsRenderer {
             },
         )
         canvas.restore()
-
-        // 1px specular border around entire panel
         canvas.drawRoundRect(rect, radius, radius, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 1.2f * u
@@ -578,8 +887,8 @@ internal object BroadcastGraphicsRenderer {
                 val fm = badgePaint.fontMetrics
                 canvas.drawText(badgeText, bRect.left + 11f * u, bRect.centerY() - (fm.ascent + fm.descent) / 2f, badgePaint)
             }
-            if (hasTimer) {
-                drawBroadcastClockBlock(context, canvas, state.countdownLabel, state.activeCountdownSec, rect.right - padX, y, headerH, state.accent, u)
+            if (inlineTimer) {
+                drawBroadcastClockBlock(context, canvas, state.countdownLabel, remainingMs, state.countdownDurationSec, state.countdownRunning, rect.right - padX, y, headerH, state.accent, animTimeMs, u)
             }
             y += headerH + 10f * u
         }
@@ -598,10 +907,11 @@ internal object BroadcastGraphicsRenderer {
             subLayout.draw(canvas)
             canvas.restore()
         }
+        return top
     }
 
     // -------------------------------------------------------------------------
-    // Lower-Third Ticker (styled cleanly to match each GfxStyle)
+    // Lower-Third Ticker
     // -------------------------------------------------------------------------
     private fun drawTicker(
         context: Context,
@@ -792,9 +1102,7 @@ internal object BroadcastGraphicsRenderer {
                 })
                 if (tagW > 0f) {
                     canvas.save()
-                    val clip = android.graphics.Path().apply {
-                        addRoundRect(bar, radius, radius, android.graphics.Path.Direction.CW)
-                    }
+                    val clip = Path().apply { addRoundRect(bar, radius, radius, Path.Direction.CW) }
                     canvas.clipPath(clip)
                     val tRect = RectF(bar.left, bar.top, bar.left + tagW, bar.bottom)
                     canvas.drawRect(tRect, Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -822,7 +1130,7 @@ internal object BroadcastGraphicsRenderer {
     }
 
     // -------------------------------------------------------------------------
-    // Shared Pills & Countdown Widgets
+    // Shared Inline Pills & Animated Progress Micro-Bars
     // -------------------------------------------------------------------------
     private fun measureStickerPill(context: Context, text: String, height: Float, u: Float): Float {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -904,15 +1212,15 @@ internal object BroadcastGraphicsRenderer {
         canvas.drawText(text, dotCx + dotR + 7f * u, pill.centerY() - (fm.ascent + fm.descent) / 2f, textPaint)
     }
 
-    private fun formatTimerText(label: String, remainingSec: Int): Pair<String, String> {
-        val finished = remainingSec <= 0
+    private fun formatTimerText(label: String, remainingMs: Long): Pair<String, String> {
+        val finished = remainingMs <= 0L
         val clean = label.trim().uppercase()
-        val timeText = if (finished) "ENDED" else formatClock(remainingSec)
+        val timeText = if (finished) "ENDED" else formatAnimatedClock(remainingMs)
         return (if (!finished && clean.isNotEmpty()) "$clean " else "") to timeText
     }
 
-    private fun measureTimerPill(context: Context, label: String, remainingSec: Int, height: Float, u: Float): Float {
-        val (prefix, clock) = formatTimerText(label, remainingSec)
+    private fun measureTimerPill(context: Context, label: String, remainingMs: Long, height: Float, u: Float): Float {
+        val (prefix, clock) = formatTimerText(label, remainingMs)
         val prefixPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = 13.5f * u
             typeface = BroadcastFontBank.eyebrow(context)
@@ -930,17 +1238,26 @@ internal object BroadcastGraphicsRenderer {
         context: Context,
         canvas: Canvas,
         label: String,
-        remainingSec: Int,
+        remainingMs: Long,
+        durationSec: Int,
+        running: Boolean,
         right: Float,
         top: Float,
         height: Float,
         accent: GfxAccent,
         gfxStyle: GfxStyle,
+        animTimeMs: Long,
         u: Float,
     ) {
-        val urgent = remainingSec in 1..30
-        val finished = remainingSec <= 0
-        val (prefix, clock) = formatTimerText(label, remainingSec)
+        val urgent = remainingMs in 1L..9_999L
+        val warning = remainingMs in 10_000L..30_000L
+        val finished = remainingMs <= 0L
+        val progress = (remainingMs.toFloat() / (durationSec.coerceAtLeast(1) * 1000f)).coerceIn(0f, 1f)
+        val pulse = (0.5 + 0.5 * sin(animTimeMs / 180.0)).toFloat()
+        val elapsedSinceTick = if (running && !finished) (1000L - (remainingMs % 1000L)) % 1000L else 1000L
+        val tickScale = 1f + (1f - elapsedSinceTick / 200f).coerceIn(0f, 1f) * (if (urgent) 0.12f else 0.06f)
+
+        val (prefix, clock) = formatTimerText(label, remainingMs)
         val prefixPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             color = if (urgent || finished) 0xFFFFE4E6.toInt() else 0xB8FFFFFF.toInt()
             textSize = 13.5f * u
@@ -961,16 +1278,32 @@ internal object BroadcastGraphicsRenderer {
 
         val bg = when {
             urgent || finished -> 0xE8FF3B5C.toInt()
+            warning -> 0xDC8A3B12.toInt()
             else -> 0xCC0D0E13.toInt()
         }
         canvas.drawRoundRect(pill, corner, corner, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = bg
             if (urgent || finished) {
-                setShadowLayer(16f * u, 0f, 0f, 0x99FF3B5C.toInt())
+                setShadowLayer((14f + 8f * pulse) * u, 0f, 0f, 0xAAFF3B5C.toInt())
             } else {
                 setShadowLayer(10f * u, 0f, 3f * u, 0x66000000.toInt())
             }
         })
+
+        // Animated progress hairline clipped inside bottom edge of inline timer pill
+        if (!finished && progress > 0f) {
+            canvas.save()
+            val clip = Path().apply { addRoundRect(pill, corner, corner, Path.Direction.CW) }
+            canvas.clipPath(clip)
+            val barColor = if (urgent) Color.WHITE else accent.primaryArgb
+            canvas.drawRect(
+                pill.left, pill.bottom - 3f * u,
+                pill.left + pill.width() * progress, pill.bottom,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply { color = barColor },
+            )
+            canvas.restore()
+        }
+
         canvas.drawRoundRect(pill, corner, corner, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 1.3f * u
@@ -987,23 +1320,28 @@ internal object BroadcastGraphicsRenderer {
             x += pW
         }
         val cfm = clockPaint.fontMetrics
-        canvas.drawText(clock, x, pill.centerY() - (cfm.ascent + cfm.descent) / 2f, clockPaint)
+        val cCy = pill.centerY()
+        canvas.save()
+        if (running && !finished) canvas.scale(tickScale, tickScale, x + cW / 2f, cCy)
+        canvas.drawText(clock, x, cCy - (cfm.ascent + cfm.descent) / 2f, clockPaint)
+        canvas.restore()
     }
 
     private fun drawMinimalTimer(
         context: Context,
         canvas: Canvas,
         label: String,
-        remainingSec: Int,
+        remainingMs: Long,
+        animTimeMs: Long,
         right: Float,
         top: Float,
         height: Float,
-        accent: GfxAccent,
         u: Float,
     ) {
-        val urgent = remainingSec in 1..30
-        val finished = remainingSec <= 0
-        val (prefix, clock) = formatTimerText(label, remainingSec)
+        val urgent = remainingMs in 1L..9_999L
+        val finished = remainingMs <= 0L
+        val pulse = (0.5 + 0.5 * sin(animTimeMs / 180.0)).toFloat()
+        val (prefix, clock) = formatTimerText(label, remainingMs)
         val prefixPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             color = if (urgent || finished) 0xFFFF6B84.toInt() else 0xA8FFFFFF.toInt()
             textSize = 12.5f * u
@@ -1011,7 +1349,7 @@ internal object BroadcastGraphicsRenderer {
             letterSpacing = 0.1f
         }
         val clockPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-            color = if (urgent || finished) 0xFFFF3B5C.toInt() else Color.WHITE
+            color = if (urgent || finished) withAlpha(0xFFFF3B5C.toInt(), 0.72f + 0.28f * pulse) else Color.WHITE
             textSize = 19f * u
             typeface = BroadcastFontBank.monoSemiBold(context)
             fontFeatureSettings = "tnum"
@@ -1031,16 +1369,23 @@ internal object BroadcastGraphicsRenderer {
         context: Context,
         canvas: Canvas,
         label: String,
-        remainingSec: Int,
+        remainingMs: Long,
+        durationSec: Int,
+        running: Boolean,
         right: Float,
         top: Float,
         height: Float,
         accent: GfxAccent,
+        animTimeMs: Long,
         u: Float,
     ) {
-        val urgent = remainingSec in 1..30
-        val finished = remainingSec <= 0
-        val (prefix, clock) = formatTimerText(label, remainingSec)
+        val urgent = remainingMs in 1L..9_999L
+        val finished = remainingMs <= 0L
+        val progress = (remainingMs.toFloat() / (durationSec.coerceAtLeast(1) * 1000f)).coerceIn(0f, 1f)
+        val pulse = (0.5 + 0.5 * sin(animTimeMs / 180.0)).toFloat()
+        val elapsedSinceTick = if (running && !finished) (1000L - (remainingMs % 1000L)) % 1000L else 1000L
+        val tickScale = 1f + (1f - elapsedSinceTick / 200f).coerceIn(0f, 1f) * 0.08f
+        val (prefix, clock) = formatTimerText(label, remainingMs)
         val prefixPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             color = if (urgent || finished) 0xFFFFE4E6.toInt() else 0xAAFFFFFF.toInt()
             textSize = 12f * u
@@ -1059,7 +1404,19 @@ internal object BroadcastGraphicsRenderer {
         val box = RectF(right - boxW, top, right, top + height)
         canvas.drawRoundRect(box, 6f * u, 6f * u, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (urgent || finished) 0xE6FF3B5C.toInt() else 0xAA000000.toInt()
+            if (urgent || finished) setShadowLayer((10f + 6f * pulse) * u, 0f, 0f, 0x99FF3B5C.toInt())
         })
+        if (!finished && progress > 0f) {
+            canvas.save()
+            val clip = Path().apply { addRoundRect(box, 6f * u, 6f * u, Path.Direction.CW) }
+            canvas.clipPath(clip)
+            canvas.drawRect(
+                box.left, box.bottom - 2.6f * u,
+                box.left + box.width() * progress, box.bottom,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (urgent) Color.WHITE else accent.primaryArgb },
+            )
+            canvas.restore()
+        }
         canvas.drawRoundRect(box, 6f * u, 6f * u, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 1f * u
@@ -1072,23 +1429,10 @@ internal object BroadcastGraphicsRenderer {
             x += pW
         }
         val cfm = clockPaint.fontMetrics
+        canvas.save()
+        if (running && !finished) canvas.scale(tickScale, tickScale, x + cW / 2f, box.centerY())
         canvas.drawText(clock, x, box.centerY() - (cfm.ascent + cfm.descent) / 2f, clockPaint)
-    }
-
-    private fun drawStandaloneCountdown(
-        context: Context,
-        canvas: Canvas,
-        state: BroadcastGraphicsState,
-        width: Int,
-        height: Int,
-        vertical: Boolean,
-        u: Float,
-        lowerAnchorBottom: Float,
-    ) {
-        val h = 44f * u
-        val top = resolveTop(state.bannerSlot, height, vertical, h, lowerAnchorBottom)
-        val w = measureTimerPill(context, state.countdownLabel, state.activeCountdownSec, h, u)
-        drawTimerPill(context, canvas, state.countdownLabel, state.activeCountdownSec, (width + w) / 2f, top, h, state.accent, state.style, u)
+        canvas.restore()
     }
 
     private fun drawLogo(
@@ -1121,6 +1465,11 @@ internal object BroadcastGraphicsRenderer {
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
+    private enum class GfxCornerStyle { SHARP, ROUND }
+
+    private fun BroadcastGraphicsState.gfxCornerStyle(): GfxCornerStyle =
+        if (style == GfxStyle.BROADCAST) GfxCornerStyle.SHARP else GfxCornerStyle.ROUND
+
     private fun resolveTop(
         slot: GfxBannerSlot,
         height: Int,
@@ -1168,7 +1517,6 @@ internal object BroadcastGraphicsRenderer {
     private fun buildAccentHeadlineSpan(text: String, accentArgb: Int): CharSequence {
         if (text.isEmpty()) return text
         val span = SpannableString(text)
-        // Highlight key money/number token first (e.g. "$100", "50%"), else the first 1-2 words before em-dash.
         val tokenRegex = Regex("""\$[\d,.]+%?|\b\d+(?:\.\d+)?%?\b|\b(FREE|WIN|LIVE|DROP|NOW)\b""", RegexOption.IGNORE_CASE)
         val match = tokenRegex.find(text)
         if (match != null) {
@@ -1210,6 +1558,16 @@ internal object BroadcastGraphicsRenderer {
     private fun withAlpha(argb: Int, alpha: Float): Int {
         val a = (alpha.coerceIn(0f, 1f) * 255f).roundToInt()
         return (argb and 0x00FFFFFF) or (a shl 24)
+    }
+
+    fun formatAnimatedClock(remainingMs: Long): String {
+        if (remainingMs <= 0L) return "TIME'S UP!"
+        if (remainingMs < 10_000L) {
+            val secs = remainingMs / 1000L
+            val tenths = (remainingMs % 1000L) / 100L
+            return "00:%02d.%d".format(secs, tenths)
+        }
+        return formatClock(((remainingMs + 999L) / 1000L).toInt())
     }
 
     fun formatClock(totalSec: Int): String {
