@@ -62,6 +62,7 @@ import com.opencapture.opencine.insta360.luna.LunaFailures
 import com.opencapture.opencine.insta360.luna.LunaIntegration
 import com.opencapture.openinstacine.monitor.assists.LiveAssistState
 import com.opencapture.openinstacine.monitor.assists.createLiveAssistState
+import com.opencapture.openinstacine.monitor.livestream.BroadcastGraphicsController
 import com.opencapture.openinstacine.monitor.diagnostics.DiagnosticCenter
 import com.opencapture.openinstacine.monitor.pairing.addSetupFlow
 import com.opencapture.openinstacine.monitor.session.PocketCameraSession
@@ -119,6 +120,8 @@ class AppModel(
     private val streams = !isBorrowed && SwiftCore.isAvailable && StreamingNative.isAvailable
     /** The clean picture (LUT on, assists off) a live stream carries; this model owns and closes it. */
     private val cleanPicture: MonitorCleanPictureTap? = if (streams) MonitorCleanPictureTap(appContext) else null
+    /** Live broadcast graphics & giveaway overlays composited directly into the outgoing RTMPS stream. */
+    val broadcastGraphics: BroadcastGraphicsController = BroadcastGraphicsController(appContext, cleanPicture, scope)
     /** The Live View's feed wiring: the shared one, plus the clean picture tap when streaming is composed. */
     internal val liveFeed: MonitorLiveFeedIntegration = cleanPicture?.let(::liveFeedIntegration) ?: LiveFeed
     /** The Go live control, the stream and its settings values; `null` when streaming is not composed. */
@@ -749,6 +752,7 @@ class AppModel(
     override fun close() {
         // A running stream ends before its picture tap closes; neither touches the camera.
         liveStream?.stop()
+        broadcastGraphics.close()
         cleanPicture?.close()
         multiview?.close()
         multiview = null

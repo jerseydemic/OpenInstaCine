@@ -8,6 +8,7 @@ import com.opencapture.opencine.appkitnative.MonitorFaceReadbackEpoch
 import com.opencapture.opencine.core.ConnectionState
 import com.opencapture.openinstacine.monitor.session.PocketCameraSession
 import com.opencapture.opencine.appkitnative.LiveStreamOverlay
+import com.opencapture.openinstacine.monitor.livestream.BroadcastGraphicsMonitorHost
 
 
 import com.opencapture.opencine.cameracontrols.*
@@ -138,5 +139,7 @@ fun LiveViewScreen(model: AppModel) {
         // Go live, its status, notices and warnings under the timecode block (top right); they
         // step aside while the zoom ruler is open.
         model.liveStream?.let { LiveStreamOverlay(it, hidden = chrome.session.zoomDialOpen) }
+        // Broadcast graphics & giveaway overlays composited into the outgoing stream + WYSIWYG preview.
+        BroadcastGraphicsMonitorHost(model.broadcastGraphics, model.liveStream, hidden = chrome.session.zoomDialOpen)
     }
 }
