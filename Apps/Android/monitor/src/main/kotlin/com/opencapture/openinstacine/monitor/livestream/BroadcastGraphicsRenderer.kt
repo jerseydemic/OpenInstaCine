@@ -935,7 +935,7 @@ internal object BroadcastGraphicsRenderer {
         top: Float,
         height: Float,
         accent: GfxAccent,
-        style: GfxStyle,
+        gfxStyle: GfxStyle,
         u: Float,
     ) {
         val urgent = remainingSec in 1..30
@@ -957,7 +957,7 @@ internal object BroadcastGraphicsRenderer {
         val cW = clockPaint.measureText(clock)
         val totalW = 14f * u * 2f + pW + cW
         val pill = RectF(right - totalW, top, right, top + height)
-        val corner = if (style == GfxStyle.IG_NATIVE) 13f * u else height / 2f
+        val corner = if (gfxStyle == GfxStyle.IG_NATIVE) 13f * u else height / 2f
 
         val bg = when {
             urgent || finished -> 0xE8FF3B5C.toInt()
@@ -976,7 +976,7 @@ internal object BroadcastGraphicsRenderer {
             strokeWidth = 1.3f * u
             color = when {
                 urgent || finished -> 0xFFFF99AA.toInt()
-                style == GfxStyle.SHADOW_GLOW -> withAlpha(accent.primaryArgb, 0.55f)
+                gfxStyle == GfxStyle.SHADOW_GLOW -> withAlpha(accent.primaryArgb, 0.55f)
                 else -> 0x40FFFFFF
             }
         })

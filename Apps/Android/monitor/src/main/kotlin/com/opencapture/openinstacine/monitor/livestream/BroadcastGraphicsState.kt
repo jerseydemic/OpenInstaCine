@@ -61,8 +61,8 @@ enum class GfxFont(val label: String) {
 
 enum class GfxAccent(val label: String, val primaryArgb: Int, val glowArgb: Int, val deepArgb: Int) {
     GOLD("Gold", 0xFFF5C542.toInt(), 0x77F5C542, 0xFFD99A18.toInt()),
-    CRIMSON("Crimson", 0xFFFF3B5C.toInt(), 0x80FF3B5C, 0xFFD11B3F.toInt()),
-    COBALT("Cobalt", 0xFF3B82F6.toInt(), 0x803B82F6, 0xFF1D4ED8.toInt()),
+    CRIMSON("Crimson", 0xFFFF3B5C.toInt(), 0x80FF3B5C.toInt(), 0xFFD11B3F.toInt()),
+    COBALT("Cobalt", 0xFF3B82F6.toInt(), 0x803B82F6.toInt(), 0xFF1D4ED8.toInt()),
     EMERALD("Emerald", 0xFF10B981.toInt(), 0x7710B981, 0xFF047857.toInt()),
     ;
 
