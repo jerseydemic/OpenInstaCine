@@ -260,7 +260,7 @@ fun BroadcastGraphicsSheet(
                         Box(
                             Modifier
                                 .fillMaxWidth()
-                                .height(60.dp)
+                                .fillMaxHeight(0.26f)
                                 .background(Color(0x33FF3B5C))
                                 .align(Alignment.BottomCenter),
                         )
@@ -278,6 +278,50 @@ fun BroadcastGraphicsSheet(
                         color = GfxMuted,
                         modifier = Modifier.align(Alignment.Center),
                     )
+                }
+            }
+
+            // Pro Design Style & Creator Font Pickers (live-update preview immediately)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionLabel("DESIGN STYLE")
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    GfxStyle.entries.forEach { style ->
+                        val selected = state.style == style
+                        FilterChip(
+                            selected = selected,
+                            onClick = { controller.update { it.copy(style = style) } },
+                            label = { Text(style.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = GfxCardBg,
+                                labelColor = Color.White,
+                                selectedContainerColor = GfxGold,
+                                selectedLabelColor = Color.Black,
+                            ),
+                        )
+                    }
+                }
+                SectionLabel("CREATOR FONT")
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    GfxFont.entries.forEach { font ->
+                        val selected = state.font == font
+                        FilterChip(
+                            selected = selected,
+                            onClick = { controller.update { it.copy(font = font) } },
+                            label = { Text(font.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = GfxCardBg,
+                                labelColor = Color.White,
+                                selectedContainerColor = Color.White,
+                                selectedLabelColor = Color.Black,
+                            ),
+                        )
+                    }
                 }
             }
 
@@ -299,7 +343,7 @@ fun BroadcastGraphicsSheet(
                 ) {
                     state.presets.forEach { preset ->
                         FilterChip(
-                            selected = state.headline == preset.headline && state.badgeText == preset.badgeText,
+                            selected = state.headline == preset.headline && state.badgeText == preset.badgeText && state.style == preset.style,
                             onClick = { controller.applyPreset(preset) },
                             label = { Text(preset.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
                             colors = FilterChipDefaults.filterChipColors(

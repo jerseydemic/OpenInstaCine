@@ -30,12 +30,43 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-enum class GfxAccent(val label: String, val primaryArgb: Int, val glowArgb: Int) {
-    GOLD("Gold", 0xFFF5C542.toInt(), 0x55F5C542),
-    CRIMSON("Crimson", 0xFFFF3B5C.toInt(), 0x55FF3B5C),
-    COBALT("Cobalt", 0xFF3B82F6.toInt(), 0x553B82F6),
-    EMERALD("Emerald", 0xFF10B981.toInt(), 0x5510B981),
+enum class GfxStyle(val label: String) {
+    /** @rich_anthill style: pure white sticker pill + clean stroked floating display text. */
+    IG_NATIVE("IG Native"),
+    /** @devinjatho style: feathered vignette + zero-stroke deep drop shadow & accent glow. */
+    SHADOW_GLOW("Shadow Glow"),
+    /** Gawx / Apple Live Activity style: smoked frosted glass card with specular white border. */
+    EDITORIAL("Editorial"),
+    /** Modern ESPN / F1 / creator studio lower-third bar with left gradient accent stripe. */
+    BROADCAST("Broadcast"),
     ;
+
+    companion object {
+        fun fromName(raw: String?): GfxStyle = entries.firstOrNull { it.name == raw } ?: IG_NATIVE
+    }
+}
+
+enum class GfxFont(val label: String) {
+    JAKARTA("Jakarta"),
+    MONTSERRAT("Montserrat"),
+    EDITORIAL_SERIF("Serif"),
+    BEBAS("Bebas"),
+    ANTON("Anton"),
+    ;
+
+    companion object {
+        fun fromName(raw: String?): GfxFont = entries.firstOrNull { it.name == raw } ?: MONTSERRAT
+    }
+}
+
+enum class GfxAccent(val label: String, val primaryArgb: Int, val glowArgb: Int, val deepArgb: Int) {
+    GOLD("Gold", 0xFFF5C542.toInt(), 0x77F5C542, 0xFFD99A18.toInt()),
+    CRIMSON("Crimson", 0xFFFF3B5C.toInt(), 0x80FF3B5C, 0xFFD11B3F.toInt()),
+    COBALT("Cobalt", 0xFF3B82F6.toInt(), 0x803B82F6, 0xFF1D4ED8.toInt()),
+    EMERALD("Emerald", 0xFF10B981.toInt(), 0x7710B981, 0xFF047857.toInt()),
+    ;
+
+    val lightContentOnAccent: Boolean get() = this == GOLD
 
     companion object {
         fun fromName(raw: String?): GfxAccent = entries.firstOrNull { it.name == raw } ?: GOLD
@@ -45,13 +76,13 @@ enum class GfxAccent(val label: String, val primaryArgb: Int, val glowArgb: Int)
 enum class GfxBannerSlot(val label: String, val topFractionVertical: Float, val topFractionHorizontal: Float) {
     /** Sits right below Instagram Live's top avatar/viewer count. */
     IG_SAFE_TOP("IG Safe Top", 0.145f, 0.06f),
-    UPPER_THIRD("Upper Third", 0.24f, 0.14f),
-    /** Sits cleanly above Instagram Live's bottom comment scroll. */
-    LOWER_SAFE("Above Chat", 0.56f, 0.72f),
+    UPPER_THIRD("Upper Third", 0.23f, 0.14f),
+    /** Sits cleanly above Instagram Live's bottom comment scroll, keeping faces unobstructed. */
+    LOWER_SAFE("Above Chat", 0.54f, 0.72f),
     ;
 
     companion object {
-        fun fromName(raw: String?): GfxBannerSlot = entries.firstOrNull { it.name == raw } ?: IG_SAFE_TOP
+        fun fromName(raw: String?): GfxBannerSlot = entries.firstOrNull { it.name == raw } ?: LOWER_SAFE
     }
 }
 
@@ -70,11 +101,13 @@ enum class GfxCorner(val label: String) {
 data class BroadcastGfxPreset(
     val id: String,
     val name: String,
+    val style: GfxStyle = GfxStyle.IG_NATIVE,
+    val font: GfxFont = GfxFont.MONTSERRAT,
     val badgeText: String,
     val headline: String,
     val subtext: String,
     val accent: GfxAccent,
-    val bannerSlot: GfxBannerSlot = GfxBannerSlot.IG_SAFE_TOP,
+    val bannerSlot: GfxBannerSlot = GfxBannerSlot.LOWER_SAFE,
     val bannerEnabled: Boolean = true,
     val countdownEnabled: Boolean = false,
     val countdownLabel: String = "ENDS IN",
@@ -86,20 +119,22 @@ data class BroadcastGfxPreset(
 
 data class BroadcastGraphicsState(
     val enabled: Boolean = false,
+    val style: GfxStyle = GfxStyle.IG_NATIVE,
+    val font: GfxFont = GfxFont.MONTSERRAT,
     val bannerEnabled: Boolean = true,
     val badgeText: String = "GIVEAWAY LIVE",
     val headline: String = "WIN \$100 — COMMENT TO ENTER",
     val subtext: String = "Follow @kingdemic + share this live",
     val accent: GfxAccent = GfxAccent.GOLD,
-    val bannerSlot: GfxBannerSlot = GfxBannerSlot.IG_SAFE_TOP,
+    val bannerSlot: GfxBannerSlot = GfxBannerSlot.LOWER_SAFE,
     val countdownEnabled: Boolean = false,
-    val countdownLabel: String = "ENDS IN",
+    val countdownLabel: String = "DRAW IN",
     val countdownDurationSec: Int = 300,
     val countdownEndsAtMs: Long? = null,
     val countdownRemainingSec: Int = 300,
     val tickerEnabled: Boolean = true,
     val tickerTag: String = "@kingdemic",
-    val tickerText: String = "Tap Follow + Drop Your City",
+    val tickerText: String = "Comment 'WIN' + Share Live",
     val imageEnabled: Boolean = false,
     val imagePath: String? = null,
     val imageCorner: GfxCorner = GfxCorner.TOP_RIGHT,
@@ -118,10 +153,13 @@ data class BroadcastGraphicsState(
             BroadcastGfxPreset(
                 id = "giveaway",
                 name = "Giveaway",
+                style = GfxStyle.IG_NATIVE,
+                font = GfxFont.MONTSERRAT,
                 badgeText = "GIVEAWAY LIVE",
                 headline = "WIN \$100 — COMMENT TO ENTER",
                 subtext = "Follow @kingdemic + share this live",
                 accent = GfxAccent.GOLD,
+                bannerSlot = GfxBannerSlot.LOWER_SAFE,
                 countdownEnabled = true,
                 countdownLabel = "DRAW IN",
                 countdownDurationSec = 300,
@@ -131,10 +169,13 @@ data class BroadcastGraphicsState(
             BroadcastGfxPreset(
                 id = "flash_drop",
                 name = "Flash Drop",
+                style = GfxStyle.SHADOW_GLOW,
+                font = GfxFont.ANTON,
                 badgeText = "FLASH DROP",
                 headline = "LIMITED SPOTS — ACT FAST",
-                subtext = "Tap the link in bio before timer hits zero",
+                subtext = "Link in bio before timer hits 0",
                 accent = GfxAccent.CRIMSON,
+                bannerSlot = GfxBannerSlot.LOWER_SAFE,
                 countdownEnabled = true,
                 countdownLabel = "CLOSES IN",
                 countdownDurationSec = 180,
@@ -144,10 +185,13 @@ data class BroadcastGraphicsState(
             BroadcastGfxPreset(
                 id = "follow_share",
                 name = "Follow & Share",
-                badgeText = "TAP FOLLOW",
-                headline = "JOIN THE LIVE STREAM",
-                subtext = "Share with 1 friend to unlock the next drop",
-                accent = GfxAccent.COBALT,
+                style = GfxStyle.EDITORIAL,
+                font = GfxFont.EDITORIAL_SERIF,
+                badgeText = "LIVE NOW",
+                headline = "Follow @kingdemic",
+                subtext = "Share this live with a friend",
+                accent = GfxAccent.GOLD,
+                bannerSlot = GfxBannerSlot.LOWER_SAFE,
                 countdownEnabled = false,
                 tickerTag = "@kingdemic",
                 tickerText = "New Reels & Lives every week",
@@ -155,10 +199,13 @@ data class BroadcastGraphicsState(
             BroadcastGfxPreset(
                 id = "live_qa",
                 name = "Live Q&A",
+                style = GfxStyle.BROADCAST,
+                font = GfxFont.JAKARTA,
                 badgeText = "OPEN Q&A",
-                headline = "DROP YOUR QUESTIONS BELOW",
-                subtext = "Answering live right now",
-                accent = GfxAccent.EMERALD,
+                headline = "DROP YOUR QUESTIONS",
+                subtext = "Answering everything live",
+                accent = GfxAccent.COBALT,
+                bannerSlot = GfxBannerSlot.LOWER_SAFE,
                 countdownEnabled = false,
                 tickerTag = "Q&A LIVE",
                 tickerText = "Ask anything in the chat",
@@ -215,6 +262,8 @@ class BroadcastGraphicsController(
     fun applyPreset(preset: BroadcastGfxPreset) {
         mutate { current ->
             current.copy(
+                style = preset.style,
+                font = preset.font,
                 bannerEnabled = preset.bannerEnabled,
                 badgeText = preset.badgeText,
                 headline = preset.headline,
@@ -240,6 +289,8 @@ class BroadcastGraphicsController(
             val preset = BroadcastGfxPreset(
                 id = "custom-${UUID.randomUUID()}",
                 name = cleanName,
+                style = current.style,
+                font = current.font,
                 badgeText = current.badgeText,
                 headline = current.headline,
                 subtext = current.subtext,
@@ -381,7 +432,7 @@ class BroadcastGraphicsController(
             val width = if (vertical) 720 else 1280
             val height = if (vertical) 1280 else 720
             val logo = loadLogoIfNeeded(snapshot.imagePath)
-            val bitmap = BroadcastGraphicsRenderer.render(snapshot, width, height, logo)
+            val bitmap = BroadcastGraphicsRenderer.render(appContext, snapshot, width, height, logo)
             val rgba = ByteArray(width * height * 4)
             bitmap.copyPixelsToBuffer(ByteBuffer.wrap(rgba))
             val version = versionCounter.incrementAndGet()
@@ -422,6 +473,8 @@ class BroadcastGraphicsController(
                 JSONObject()
                     .put("id", p.id)
                     .put("name", p.name)
+                    .put("style", p.style.name)
+                    .put("font", p.font.name)
                     .put("badgeText", p.badgeText)
                     .put("headline", p.headline)
                     .put("subtext", p.subtext)
@@ -438,6 +491,8 @@ class BroadcastGraphicsController(
         }
         val json = JSONObject()
             .put("enabled", s.enabled)
+            .put("style", s.style.name)
+            .put("font", s.font.name)
             .put("bannerEnabled", s.bannerEnabled)
             .put("badgeText", s.badgeText)
             .put("headline", s.headline)
@@ -468,10 +523,24 @@ class BroadcastGraphicsController(
                 if (presetsArr != null) {
                     for (i in 0 until presetsArr.length()) {
                         val p = presetsArr.optJSONObject(i) ?: continue
+                        val fallbackStyle = when (p.optString("id")) {
+                            "flash_drop" -> GfxStyle.SHADOW_GLOW
+                            "follow_share" -> GfxStyle.EDITORIAL
+                            "live_qa" -> GfxStyle.BROADCAST
+                            else -> GfxStyle.IG_NATIVE
+                        }
+                        val fallbackFont = when (p.optString("id")) {
+                            "flash_drop" -> GfxFont.ANTON
+                            "follow_share" -> GfxFont.EDITORIAL_SERIF
+                            "live_qa" -> GfxFont.JAKARTA
+                            else -> GfxFont.MONTSERRAT
+                        }
                         add(
                             BroadcastGfxPreset(
                                 id = p.optString("id", "preset-$i"),
                                 name = p.optString("name", "Preset"),
+                                style = if (p.has("style")) GfxStyle.fromName(p.optString("style")) else fallbackStyle,
+                                font = if (p.has("font")) GfxFont.fromName(p.optString("font")) else fallbackFont,
                                 badgeText = p.optString("badgeText", "GIVEAWAY LIVE"),
                                 headline = p.optString("headline", ""),
                                 subtext = p.optString("subtext", ""),
@@ -493,6 +562,8 @@ class BroadcastGraphicsController(
             BroadcastGraphicsState(
                 // Always start OFF on cold launch so stale banners never ambush a stream.
                 enabled = false,
+                style = GfxStyle.fromName(o.optString("style")),
+                font = GfxFont.fromName(o.optString("font")),
                 bannerEnabled = o.optBoolean("bannerEnabled", true),
                 badgeText = o.optString("badgeText", "GIVEAWAY LIVE"),
                 headline = o.optString("headline", "WIN \$100 — COMMENT TO ENTER"),
@@ -500,13 +571,13 @@ class BroadcastGraphicsController(
                 accent = GfxAccent.fromName(o.optString("accent")),
                 bannerSlot = GfxBannerSlot.fromName(o.optString("bannerSlot")),
                 countdownEnabled = o.optBoolean("countdownEnabled", false),
-                countdownLabel = o.optString("countdownLabel", "ENDS IN"),
+                countdownLabel = o.optString("countdownLabel", "DRAW IN"),
                 countdownDurationSec = o.optInt("countdownDurationSec", 300).coerceIn(10, 3600),
                 countdownEndsAtMs = null,
                 countdownRemainingSec = o.optInt("countdownRemainingSec", 300).coerceIn(0, 3600),
                 tickerEnabled = o.optBoolean("tickerEnabled", true),
                 tickerTag = o.optString("tickerTag", "@kingdemic"),
-                tickerText = o.optString("tickerText", "Tap Follow + Drop Your City"),
+                tickerText = o.optString("tickerText", "Comment 'WIN' + Share Live"),
                 imageEnabled = o.optBoolean("imageEnabled", false) && imgPath != null,
                 imagePath = imgPath,
                 imageCorner = GfxCorner.fromName(o.optString("imageCorner")),
